@@ -181,6 +181,9 @@ window.__ModuleLoader__.load({
 /* 设了上限、此刻却没人在用的候选：它确实生效着，只是眼下空着。淡一档，别跟
    正在被占着的那几颗抢注意力，但也绝不能藏起来 —— 藏了就等于「我的设置没生效」。 */
 .mf-qv-item.mf-idle { opacity: .5; border-style: dashed; }
+/* 限流中的那颗胶囊后面紧跟的倒计时。它每秒都会变，用等宽数字 —— 不然
+   1 分 9 秒变 1 分 8 秒时宽度一变，整颗胶囊会左右抖一下。 */
+.mf-qv-cool { flex: none; font-variant-numeric: tabular-nums; }
 .mf-qv-item > .mf-qv-code { opacity: .65; }
 /* 右键就能整块复制，鼠标形状得先说明这件事。 */
 .mf-qv-item.mf-copyable { cursor: context-menu; }
@@ -435,11 +438,10 @@ window.__ModuleLoader__.load({
         qvActive: '正在用',
         qvQuarantined: '已隔离',
         qvQueued: '已验证',
-        // 悬停时直接说「还有多久」：用户停上去想知道的就是这一个数字，不必先解释
-        // 一遍什么叫限流。剩下的那句「不是隔离」放到别处说（胶囊的颜色就在说）。
-        qvLimitedInSec: '限流中，{n} 秒后恢复',
-        qvLimitedInMin: '限流中，{n} 分后恢复',
-        qvLimitedInMinSec: '限流中，{n} 分 {s} 秒后恢复',
+        // 限流中那颗胶囊后面跟着的倒计时。它每秒都在变，所以只用数字、不加词：
+        // 「45s」「2:05」这种写法中英文都读得懂，也不必为两种语言各维护一套量词。
+        // 到点了但这一趟还没收工，就换成这一句 —— 那时再数下去是撒谎。
+        qvCoolHeld: '等这一趟',
         qvCurrent: '当前会话',
         qvRunning: '运行中',
         qvSwitching: '正在换人',
@@ -672,9 +674,7 @@ window.__ModuleLoader__.load({
         qvActive: 'In use',
         qvQuarantined: 'Quarantined',
         qvQueued: 'Verified',
-        qvLimitedInSec: 'Rate limited — back in {n}s',
-        qvLimitedInMin: 'Rate limited — back in {n}m',
-        qvLimitedInMinSec: 'Rate limited — back in {n}m {s}s',
+        qvCoolHeld: 'on this turn',
         qvCurrent: 'This conversation',
         qvRunning: 'Running',
         qvSwitching: 'Switching',
@@ -2746,26 +2746,35 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 悬停提示：「限流中，xx 分 xx 秒后恢复」。
+     * 限流倒计时：`0:45` / `2:05`。
      *
-     * 和上面那句的区别只在**念给谁听**：那颗标签自己写着「限流，还要 25 秒」，
-     * 是铺在行里给人扫的；悬停是用户停下来专门问「还有多久」，所以第一句就得
-     * 是「几分钟后恢复」，不必再复述一遍「上游在限流、它没坏」—— 胶囊是黄的、
-     * 标签是「忙」，这些已经在说了。
+     * 只用数字和冒号，不带量词 —— 它每秒都在变，写成「还要 45 秒」会跟着字数
+     * 一起抖；`2:05` 这种写法中英文都读得懂，也不必为两种语言各维护一套量词。
+     * 上界是设置里的冷却上限（一小时），所以最多三段 `1:00:00`。
      *
-     * 分秒都补齐：`3 分 0 秒` 写成「3 分」，`0 分 20 秒` 写成「20 秒」，中间那档
-     * （越过了整分但不是整分）才两个都写。不这样写，用户会在「2 分」和「2 分
-     * 1 秒」之间来回跳，读着像在倒计时又像没在动。
+     * 到点了但替它跑的那一趟还没收工，就换成一句短话：那时候再往下数就是撒谎 ——
+     * 它等的不是时间，是这一趟结束。
      */
-    function coolingHoverText(ms, held, t) {
-      if (held === true) return t('coolingHeld')
+    function coolingCountdownText(ms, held, t) {
+      if (held === true) return t('qvCoolHeld')
       const total = Math.max(0, Math.ceil((Number.isFinite(ms) ? ms : 0) / 1000))
-      if (total < 60) return t('qvLimitedInSec', { n: total })
-      const minutes = Math.floor(total / 60)
+      const pad = (value) => String(value).padStart(2, '0')
+      const hours = Math.floor(total / 3600)
+      const minutes = Math.floor(total / 60) % 60
       const seconds = total % 60
-      return seconds === 0
-        ? t('qvLimitedInMin', { n: minutes })
-        : t('qvLimitedInMinSec', { n: minutes, s: seconds })
+      return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`
+    }
+
+    /**
+     * 限流那一格/那一颗胶囊的悬停：上游这次**到底说了什么**。
+     *
+     * 剩余时间已经铺在名字后面自己往下数了，悬停不必再重复一遍数字 —— 用户停在
+     * 那儿想知道的正是「它为什么被限流」，也就是这次的报错原文。拿不到原文
+     * （旧宿主不带 `message`）时退回一句总括，不能空着。
+     */
+    function coolingReasonText(cool, t) {
+      const message = String(cool?.message ?? '').trim()
+      return message === '' ? t('coolingHint') : message
     }
 
     /**
@@ -2776,7 +2785,7 @@ window.__ModuleLoader__.load({
      * 拿不到时退回会话号前缀 —— 这一栏是给人看「哪个会话出事了」，标题只是
      * 帮助识别，缺了也不能空白。
      */
-    function SessionQueueRow({ row, mine, title, t, templateName, onClear, onForget, onSkip, busy, onCopyError, copiedKey, nowMs, cooling, onHover }) {
+    function SessionQueueRow({ row, mine, title, t, templateName, onClear, onForget, onSkip, busy, onCopyError, copiedKey, nowMs, cooling }) {
       const quarantined = row?.quarantined ?? []
       const good = row?.good ?? []
       const active = row?.active
@@ -3007,27 +3016,24 @@ window.__ModuleLoader__.load({
                   return h('span', {
                     className: limited ? 'mf-qv-item mf-warn' : 'mf-qv-item mf-ok',
                     key: `${item.key ?? ''}\u0000${item.templateId ?? ''}`,
-                    // 悬停才说「限流中，xx 分 xx 秒后恢复」：铺在行里会把这一栏撑得
-                    // 很长，而「它被限流了」这件事用颜色一眼就够，细节等用户想知
-                    // 道时再给。
-                    //
-                    // 这句话在**鼠标移上去的那一刻**现算一次（`onHover` 让这一行重
-                    // 画，`left` 就是那一刻的 `until - Date.now()`），所以不需要为了
-                    // 让它准确而每秒重画整个列表 —— 之前每跳一次秒都会把整栏十几颗
-                    // 胶囊连同速度、时长一起重算一遍，为了一个大多数人没停上去看的
-                    // 数字。
-                    //
-                    // 顺带解决一个旧问题：宿主下一次轮询之前，这颗胶囊可能还挂着已
-                    // 经过期的冷却。因为 `left` 是现算的，鼠标一停上去这一拍就会算
-                    // 出 0 并让它变回绿的 —— 不会出现一颗黄的写着「0 秒后恢复」。
-                    ...(limited
-                      ? {
-                          title: coolingHoverText(left, cool.held === true, t),
-                          onMouseEnter: () => onHover?.(),
-                        }
-                      : {}),
+                    // 悬停给的是**这次的报错原文**，不是剩余时间 —— 剩余时间已经
+                    // 铺在名字后面自己往下数了，再在悬停里重复一遍等于说了两遍；
+                    // 用户停上去想知道的恰恰是「它为什么被限流」。
+                    ...(limited ? { title: coolingReasonText(cool, t) } : {}),
                     'data-role': limited ? 'qv-limited' : 'qv-good',
-                  }, forgetButton(item, 'good'), sessionItemLabel(item), speedChip(item), timeChip(item))
+                  },
+                    forgetButton(item, 'good'),
+                    sessionItemLabel(item),
+                    // 倒计时紧跟在名字后面：这是「还要等多久」的唯一出处。
+                    limited
+                      ? span({
+                          className: 'mf-qv-cool',
+                          'data-role': 'qv-countdown',
+                        }, coolingCountdownText(left, cool.held === true, t))
+                      : null,
+                    speedChip(item),
+                    timeChip(item),
+                  )
                 }),
               ),
             ),
@@ -3090,7 +3096,8 @@ window.__ModuleLoader__.load({
       /**
        * 限流冷却表：`模型 key → 冷却那一行`（全机器一份，不分会话）。
        *
-       * 「已验证」名单里的胶囊靠它决定要不要画成黄的，以及悬停时说「还要等多久」。
+       * 「已验证」名单里的胶囊靠它决定要不要画成黄的、名字后面那个倒计时还剩
+       * 多少，以及悬停时那句报错原文是什么。
        * 宿主没给这个字段（新前端配旧宿主）就是空表 —— 那时所有胶囊照旧是绿的，
        * 也就是改这一条之前的样子，不会凭空多出黄色。
        */
@@ -3103,34 +3110,34 @@ window.__ModuleLoader__.load({
       }, [data])
 
       /**
-       * 鼠标停在黄胶囊上的那一刻，重画一次这一栏。
+       * 有没有模型真的还在冷却里 —— 决定要不要开那个每秒的定时器。
        *
-       * 悬停提示里的剩余时间是**那一刻**现算的（`until - Date.now()`），而这个
-       * 计数只在有人停下来看时才需要准确：为了它每秒重画整栏十几颗胶囊（速度、
-       * 时长跟着一起重算），等于让绝大多数没在看的人陪着跳。这里改成事件驱动 ——
-       * 鼠标一移上去就 `setHoverTick`，下一拍渲染里那几个 `Date.now()` 全部落到
-       * 当下，悬停语言里那个数字也就准了。浏览器读 `title` 是在停稳之后，改完的
-       * 值赶得上。
+       * 倒计时就铺在胶囊上（`2:05`），它必须一秒一跳；这不是「为了悬停里一个
+       * 数字每秒重画整栏」，而是那一格自己就在数。
+       *
+       * 判断放在渲染里而不是 memo 里：宿主下一次轮询之前，表里可能还留着一条
+       * 已经到点的记录（`until` 在过去、也没人在替它跑）。那样这一拍就已经
+       * 不再是黄的、也不该再数了 —— 定时器跟着这一拍一起停，不必等到下一次
+       * 轮询。真在冷却的那些照旧一秒一跳。
        */
-      const [, setHoverTick] = useState(0)
-      const onHover = useCallback(() => {
-        setHoverTick((value) => value + 1)
-      }, [])
+      const coolingNow = Array.from(cooling.values()).some(
+        (row) => Number(row?.until ?? 0) > Date.now() || row?.held === true,
+      )
 
       /**
-       * 正在跑的那个模型的「已用时长」要一秒一跳。
+       * 正在跑的那个模型的「已用时长」、以及限流胶囊上的倒计时，都要一秒一跳。
        *
        * 轮询最快也是几秒一次，光靠它数字会一顿一顿的，看着像卡住；这个本地
        * 定时器只负责让画面重画，时间本身是拿 `Date.now()` 现算的。
-       * 没人在跑就不开 —— 这一栏大部分时间没人盯着，白跳没有意义。
+       * 既没人在跑、也没有模型在冷却里，就不开 —— 那一栏大部分时间没人盯着。
        */
       const [nowMs, setNowMs] = useState(() => Date.now())
       useEffect(() => {
-        if (!running) return undefined
+        if (!running && !coolingNow) return undefined
         setNowMs(Date.now())
         const timer = setInterval(() => setNowMs(Date.now()), 1_000)
         return () => clearInterval(timer)
-      }, [running])
+      }, [running, coolingNow])
 
       useEffect(() => {
         alive.current = true
@@ -3413,7 +3420,8 @@ window.__ModuleLoader__.load({
                     : t('qvCapHint', { used, cap })
                   const lines = [base]
                   if (holders.length > 0) lines.push(t('qvCapHolders', { list: holders.map(fullId).join(', ') }))
-                  if (limited) lines.push(coolingHoverText(left, cool.held === true, t))
+                  // 悬停给报错原文 —— 剩余时间已经铺在名字后面自己往下数了。
+                  if (limited) lines.push(coolingReasonText(cool, t))
                   return span({
                     // 空着的淡一档：它确实设了上限，只是现在没人在用。
                     // 黄色那档写在 `mf-bad` 之后（CSS 里也在其后），所以「占满 +
@@ -3423,11 +3431,15 @@ window.__ModuleLoader__.load({
                     key: item.key,
                     'data-role': 'qv-cap',
                     title: lines.join('\n'),
-                    // 悬停那一刻重画一拍，让上面那句「还要等多久」落到当下 ——
-                    // 这一栏靠轮询刷新，十几秒才一次，不现算就是一句过期的话。
-                    ...(limited ? { onMouseEnter: () => onHover?.() } : {}),
                   },
                     sessionItemLabel(item),
+                    // 倒计时紧跟名字：跟「已验证」里那颗胶囊同一个口径、同一个位置。
+                    limited
+                      ? span({
+                          className: 'mf-qv-cool',
+                          'data-role': 'qv-countdown',
+                        }, coolingCountdownText(left, cool.held === true, t))
+                      : null,
                     span({ className: 'mf-qv-code' }, ` · ${t('capLabel', { used, cap })}`),
                     mineId !== '' && holders.includes(mineId)
                       ? span({ className: 'mf-qv-code' }, ` · ${t('qvCapMine')}`)
@@ -3458,8 +3470,6 @@ window.__ModuleLoader__.load({
                 copiedKey: copied,
                 nowMs,
                 cooling,
-                // 鼠标移上黄胶囊 → 重画一拍，让悬停里那个剩余时间落到「此刻」。
-                onHover,
               })),
       )
     }

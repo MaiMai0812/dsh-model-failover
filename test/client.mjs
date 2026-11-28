@@ -1027,7 +1027,7 @@ await check('隔离队列：「已验证」那条的叉叉发的是 kind=good，
   assert.equal(JSON.parse(posted[0].body).templateId, 'spare', '模板 id 原样带出去')
 })
 
-await check('隔离队列：已验证里正在被限流的那个画成黄的，悬停直接说还有多久恢复', async () => {
+await check('隔离队列：限流中的那个画成黄的，名字后面跟一个倒计时，悬停是这次的报错原文', async () => {
   const fresh = new Runtime()
   const saved = globalThis.fetch
   // 两条都挂在「已验证」上：alpha 此刻正被限流，beta 好好的。
@@ -1041,36 +1041,41 @@ await check('隔离队列：已验证里正在被限流的那个画成黄的，�
     }),
   ], '2026-11-27', { subagentSessions: false, foreignSessions: true }, [], [
     // 宿主给的是绝对结束时刻，界面拿它自己往下数。
-    { key: KEY('alpha', 'one'), provider: 'alpha', model: 'one', code: 'RATE_LIMIT', message: 'slow down', at, until: Date.now() + 30_000, held: false, remainingMs: 30_000, label: '硅基流动 · Alpha One' },
+    { key: KEY('alpha', 'one'), provider: 'alpha', model: 'one', code: 'RATE_LIMIT', message: 'upstream rate-limited 4 consecutive request(s)', at, until: Date.now() + 30_000, held: false, remainingMs: 30_000, label: '硅基流动 · Alpha One' },
   ])
   let chips
   let limited
   let normal
+  let countdown
   try {
     await fresh.mount(queue({ sessionId: 's-mine', t }))
     chips = fresh.nodes.filter((node) => String(node.props?.className ?? '').includes('mf-qv-item'))
     limited = chips.filter((node) => String(node.props?.className ?? '').includes('mf-warn'))
     normal = chips.filter((node) => String(node.props?.className ?? '').includes('mf-ok'))
+    countdown = fresh.nodes.filter((node) => node.props?.['data-role'] === 'qv-countdown')
   } finally {
     globalThis.fetch = saved
   }
 
   assert.equal(limited.length, 1, `只有被限流的那一颗该变黄，实际：${limited.length}`)
   assert.equal(limited[0].props['data-role'], 'qv-limited', '黄的那颗要能被认出来')
-  // 悬停直接给结论，不带「上游正在限流…它没坏…」那套铺垫：用户停上去要的
-  // 就是「还要等多久」这一个数字。
+  // 剩余时间铺在名字后面自己往下数，所以悬停不必再重复一遍数字 —— 用户停上去
+  // 想知道的是「它这次到底说了什么」。
   assert.equal(
     limited[0].props.title,
-    '限流中，30 秒后恢复',
-    `悬停要直接说清几分钟后恢复，实际：${limited[0].props.title}`,
+    'upstream rate-limited 4 consecutive request(s)',
+    `悬停要给报错原文，实际：${limited[0].props.title}`,
   )
-  // 没被限流的那一颗照旧是绿的，也不该多出悬停提示。
+  // 倒计时就一颗，紧跟在被限流那个的后面，写法是「分:秒」。
+  assert.equal(countdown.length, 1, `该有一个倒计时，实际：${countdown.length}`)
+  assert.equal(countdown[0].text, '0:30', `倒计时应写成 0:30，实际：${countdown[0].text}`)
+  // 没被限流的那一颗照旧是绿的，也不该多出悬停提示或倒计时。
   assert.equal(normal.length, 1, `另一颗应保持绿色，实际：${normal.length}`)
   assert.equal(normal[0].props['data-role'], 'qv-good')
   assert.equal(normal[0].props.title, undefined, '好好的模型不该有悬停提示')
 })
 
-await check('隔离队列：限流的悬停按分秒说，整分钟不带秒，到了点在等这一趟', async () => {
+await check('隔离队列：倒计时按分:秒走，到点了但这一趟还没收工就换一句话', async () => {
   const fresh = new Runtime()
   const saved = globalThis.fetch
   const now = Date.now()
@@ -1084,30 +1089,31 @@ await check('隔离队列：限流的悬停按分秒说，整分钟不带秒，�
       ],
     }),
   ], '2026-11-27', { subagentSessions: false, foreignSessions: true }, [], [
-    // 三颗黄胶囊，说三句不同的话：越过分但不到整分、正好整分、以及到点了还在等。
+    // 三颗黄胶囊，三种时间形态：过了整分、正好一小时出头、以及到点了还在等。
     { key: KEY('alpha', 'one'), provider: 'alpha', model: 'one', code: 'RATE_LIMIT', message: 'slow down', at: now - 5_000, until: now + 125_000, held: false, label: '硅基流动 · Alpha One' },
-    { key: KEY('beta', 'one'), provider: 'beta', model: 'one', code: 'RATE_LIMIT', message: 'slow down', at: now - 5_000, until: now + 120_000, held: false, label: 'Code99 · Beta One' },
+    { key: KEY('beta', 'one'), provider: 'beta', model: 'one', code: 'RATE_LIMIT', message: 'slow down', at: now - 5_000, until: now + 3_725_000, held: false, label: 'Code99 · Beta One' },
     { key: KEY('gamma', 'two'), provider: 'gamma', model: 'two', code: 'RATE_LIMIT', message: 'slow down', at: now - 60_000, until: now - 1_000, held: true, label: 'Gamma Two' },
   ])
-  let limited
+  let countdown
   try {
     await fresh.mount(queue({ sessionId: 's-mine', t }))
-    limited = fresh.nodes.filter((node) => node.props?.['data-role'] === 'qv-limited')
+    countdown = fresh.nodes.filter((node) => node.props?.['data-role'] === 'qv-countdown')
   } finally {
     globalThis.fetch = saved
   }
 
-  assert.equal(limited.length, 3, `三条都该变黄，实际：${limited.length}`)
-  // 125 秒 → 2 分 5 秒；120 秒整 → 只说「2 分」，不写成「2 分 0 秒」。
-  assert.match(String(limited[0].props.title), /^限流中，2 分 5 秒后恢复$/, `实际：${limited[0].props.title}`)
-  assert.match(String(limited[1].props.title), /^限流中，2 分后恢复$/, `实际：${limited[1].props.title}`)
-  // 到点了但这一趟还在替它跑：这时候说「0 秒后恢复」是撒谎，得说清在等什么。
-  assert.equal(limited[2].props.title, '限流已结束，等这一趟跑完')
+  assert.equal(countdown.length, 3, `三条都该有倒计时，实际：${countdown.length}`)
+  // 125 秒 → 2:05；3725 秒 → 1:02:05（过了一小时就补上小时那段）。
+  assert.equal(countdown[0].text, '2:05', `实际：${countdown[0].text}`)
+  assert.equal(countdown[1].text, '1:02:05', `实际：${countdown[1].text}`)
+  // 到点了但这一趟还在替它跑：这时候再数下去是撒谎，得说清在等什么。
+  assert.equal(countdown[2].text, '等这一趟', `实际：${countdown[2].text}`)
 })
 
-await check('隔离队列：只有模型在限流、没有人在跑时，不为了倒计时每秒重画整栏', async () => {
+await check('隔离队列：有模型在限流时开一秒一跳的定时器（倒计时自己要走），没冷却就停', async () => {
   const fresh = new Runtime()
   const saved = globalThis.fetch
+  // 有冷却：倒计时铺在胶囊上，必须一秒一跳。
   const start = intervals.length
   globalThis.fetch = async () => sessionsPayload([
     sessionRow({
@@ -1119,29 +1125,40 @@ await check('隔离队列：只有模型在限流、没有人在跑时，不为�
   ], '2026-11-27', { subagentSessions: false, foreignSessions: true }, [], [
     { key: KEY('alpha', 'one'), provider: 'alpha', model: 'one', code: 'RATE_LIMIT', message: 'slow down', at, until: Date.now() + 40_000, held: false, label: '硅基流动 · Alpha One' },
   ])
-  let limited
+  let countdown
   try {
     await fresh.mount(queue({ sessionId: 's-mine', t }))
-    limited = fresh.nodes.filter((node) => node.props?.['data-role'] === 'qv-limited')
+    countdown = fresh.nodes.filter((node) => node.props?.['data-role'] === 'qv-countdown')
   } finally {
     globalThis.fetch = saved
   }
-
-  // 悬停里的剩余时间是鼠标停上去那一刻现算的，不需要一个每秒转的定时器去喂它。
-  // 之前那台定时器会在「有人在冷却里」时也开起来，等于为了一个大多数人没停上去
-  // 看的数字，每秒重画整栏（速度、时长跟着一起重算）。
   const used = intervals.slice(start)
-  assert.equal(used.includes(1_000), false, `没人跑着就不该开每秒定时器，实际：${used.join(', ')}`)
-  // 那颗胶囊照样是黄的、悬停照样带数字 —— 去掉的只是刷新，不是信息。
-  assert.equal(limited.length, 1)
-  assert.match(String(limited[0].props.title), /^限流中，\d+ 秒后恢复$/, `实际：${limited[0].props.title}`)
-})
+  assert.equal(used.includes(1_000), true, `倒计时得自己走，实际开的定时器：${used.join(', ')}`)
+  assert.equal(countdown.length, 1)
 
-await check('隔离队列：鼠标停上去那一刻才现算剩余时间，数字跟着往前走到当下', async () => {
-  const fresh = new Runtime()
-  const saved = globalThis.fetch
-  const now = Date.now()
-  // 宿主给的是 40 秒后恢复。第一次渲染时界面算出来是「40 秒后恢复」。
+  // 没有冷却、也没有人在跑：不该再开那个每秒定时器。
+  const calm = new Runtime()
+  const startCalm = intervals.length
+  globalThis.fetch = async () => sessionsPayload([
+    sessionRow({
+      sessionId: 's-mine',
+      good: [
+        { key: KEY('alpha', 'one'), provider: 'alpha', model: 'one', at, sessionId: 's-mine', templateId: 'default', label: '硅基流动 · Alpha One' },
+      ],
+    }),
+  ], '2026-11-27', { subagentSessions: false, foreignSessions: true }, [], [])
+  try {
+    await calm.mount(queue({ sessionId: 's-mine', t }))
+  } finally {
+    globalThis.fetch = saved
+  }
+  const calmUsed = intervals.slice(startCalm)
+  assert.equal(calmUsed.includes(1_000), false, `全闲着就别跳，实际：${calmUsed.join(', ')}`)
+
+  // 宿主还没来得及轮询掉的那一条（`until` 在过去、也没人在替它跑）：这一拍它
+  // 已经不黄了，也就不该再为它开着定时器 —— 否则这一栏会永远一秒一跳。
+  const stale = new Runtime()
+  const startStale = intervals.length
   globalThis.fetch = async () => sessionsPayload([
     sessionRow({
       sessionId: 's-mine',
@@ -1150,32 +1167,18 @@ await check('隔离队列：鼠标停上去那一刻才现算剩余时间，数�
       ],
     }),
   ], '2026-11-27', { subagentSessions: false, foreignSessions: true }, [], [
-    { key: KEY('alpha', 'one'), provider: 'alpha', model: 'one', code: 'RATE_LIMIT', message: 'slow down', at: now, until: now + 40_000, held: false, label: '硅基流动 · Alpha One' },
+    { key: KEY('alpha', 'one'), provider: 'alpha', model: 'one', code: 'RATE_LIMIT', message: 'slow down', at: at - 60_000, until: Date.now() - 1_000, held: false, remainingMs: 0, label: '硅基流动 · Alpha One' },
   ])
-  const realNow = Date.now
-  let first
-  let hovered
+  let staleLimited
   try {
-    const element = queue({ sessionId: 's-mine', t })
-    await fresh.mount(element)
-    first = fresh.nodes.find((node) => node.props?.['data-role'] === 'qv-limited')
-    // 时间往前走 30 秒，但**没有人**重画这一栏（没有每秒定时器）。鼠标这时候
-    // 停上去 —— 这一刻才该重新算，于是剩下 10 秒。
-    //
-    // 这个替我重画一拍的是渲染器自己的事（真浏览器里 setState 当场就重画）；
-    // 这里的 React 替身只在 mount 时走渲染循环，所以再 mount 一次。hook 按
-    // 「路径 + 组件名」复用，state 不会丢，`hoverTick` 那一拍正好接上。
-    Date.now = () => realNow() + 30_000
-    first.props.onMouseEnter()
-    await fresh.mount(element)
-    hovered = fresh.nodes.find((node) => node.props?.['data-role'] === 'qv-limited')
+    await stale.mount(queue({ sessionId: 's-mine', t }))
+    staleLimited = stale.nodes.filter((node) => node.props?.['data-role'] === 'qv-limited')
   } finally {
-    Date.now = realNow
     globalThis.fetch = saved
   }
-
-  assert.match(String(first.props.title), /^限流中，40 秒后恢复$/, `第一拍：${first.props.title}`)
-  assert.match(String(hovered.props.title), /^限流中，10 秒后恢复$/, `悬停那一刻要重算，实际：${hovered.props.title}`)
+  const staleUsed = intervals.slice(startStale)
+  assert.equal(staleUsed.includes(1_000), false, `冷却已经过去了就别再跳，实际：${staleUsed.join(', ')}`)
+  assert.equal(staleLimited.length, 0, '过期的那条不该还画成黄的')
 })
 
 await check('隔离队列：宿主没给冷却表时（新前端配旧宿主）一律还是绿的', async () => {
@@ -2099,7 +2102,7 @@ await check('隔离队列：宿主还是老版本（占用挂在会话行上）�
   assert.ok(String(chips[0].props.title).includes('s-old'), `占着的会话号也要跟着，实际：${chips[0].props.title}`)
 })
 
-await check('隔离队列：并发限制栏里正在被限流的那个也画成黄的，并说清还有多久恢复', async () => {
+await check('隔离队列：并发限制栏里正在被限流的那个也画成黄的，名字后面跟倒计时、悬停给报错原文', async () => {
   const fresh = new Runtime()
   const saved = globalThis.fetch
   // 用户报的那个场景：alpha 设了上限 2，此刻一个会话都没占着（0/2）—— 因为它
@@ -2124,9 +2127,11 @@ await check('隔离队列：并发限制栏里正在被限流的那个也画成�
   )
   let chips
   let flat
+  let countdown
   try {
     flat = fresh.text(await fresh.mount(queue({ sessionId: 's-mine', t })))
     chips = roleChips('qv-cap', fresh)
+    countdown = fresh.nodes.filter((node) => node.props?.['data-role'] === 'qv-countdown')
   } finally {
     globalThis.fetch = saved
   }
@@ -2138,9 +2143,10 @@ await check('隔离队列：并发限制栏里正在被限流的那个也画成�
   assert.equal(cls(0).includes('mf-warn'), true, `被限流的那一格要变黄，实际：${cls(0)}`)
   assert.equal(cls(0).includes('mf-idle'), false, '限流时别再淡一档 —— 淡下去黄字也跟着变浅了')
   assert.equal(cls(0).includes('mf-bad'), false, '它没占满，不该标红')
-  assert.equal(chips[0].props.title.includes('限流中，30 秒后恢复'), true, `悬停要说清还有多久，实际：${chips[0].props.title}`)
-  // 悬停那一刻要重画一拍，剩余时间才是当下现算的（这一栏十几秒才轮询一次）。
-  assert.equal(typeof chips[0].props.onMouseEnter, 'function', '限流那一格要挂上悬停刷新')
+  // 剩余时间不再塞进悬停（那儿现在归报错原文），而是铺在名字后面自己往下数。
+  assert.equal(chips[0].props.title.includes('限流中'), false, `悬停里不该再重复倒计时，实际：${chips[0].props.title}`)
+  assert.equal(chips[0].props.title.includes('slow down'), true, `悬停要给报错原文，实际：${chips[0].props.title}`)
+  assert.equal(chips[0].props.onMouseEnter, undefined, '倒计时自己会走，不用悬停再催一拍')
   // 上限与占用数字照旧报出来 —— 颜色说的是另一件事，不能把数字挤掉。
   assert.equal(flat.includes('0/2'), true, '数字仍要照报')
 
@@ -2148,10 +2154,15 @@ await check('隔离队列：并发限制栏里正在被限流的那个也画成�
   assert.equal(cls(1).includes('mf-warn'), true, `占满且限流时要变黄，实际：${cls(1)}`)
   assert.equal(cls(1).includes('mf-idle'), false)
   assert.equal(chips[1].props.title.includes('已经占满'), true, `占满那句话要留着，实际：${chips[1].props.title}`)
-  assert.equal(chips[1].props.title.includes('限流中，2 分 5 秒后恢复'), true, `也要说清还有多久，实际：${chips[1].props.title}`)
+  assert.equal(chips[1].props.title.includes('slow down'), true, `也要给报错原文，实际：${chips[1].props.title}`)
   assert.equal(chips[1].props.title.includes('session-ccc'), true, '占着的会话号照旧给')
 
-  // 没被限流的那格一个 `mf-warn` 都不该沾，照旧淡着。
+  // 两格限流各带一颗倒计时，按「分:秒」写：30 秒 → 0:30，125 秒 → 2:05。
+  assert.equal(countdown.length, 2, `限流的两格各要一颗倒计时，实际：${countdown.length}`)
+  assert.equal(countdown[0].text, '0:30', `实际：${countdown[0].text}`)
+  assert.equal(countdown[1].text, '2:05', `实际：${countdown[1].text}`)
+
+  // 没被限流的那格一个 `mf-warn` 都不该沾，照旧淡着，也不该多出倒计时。
   assert.equal(cls(2).includes('mf-warn'), false, `没限流的别乱变黄，实际：${cls(2)}`)
   assert.equal(cls(2).includes('mf-idle'), true, '空着且没限流的，照旧淡一档')
   assert.equal(chips[2].props.title.includes('限流'), false, `没限流的别提限流，实际：${chips[2].props.title}`)
