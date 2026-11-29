@@ -48,6 +48,28 @@ const quota = () => async function* () {
   yield { type: 'finish', reason: { kind: 'error', failure: { code: 'QUOTA', message: 'insufficient balance' } } }
 }
 
+/**
+ * 余额不足，但上游把它包在 HTTP 429 里 —— 逐字抄自 2026-11-29 的线上事件日志
+ * （modelscope / `deepseek-ai/DeepSeek-V4.1-Flash-1017`，用户报的那条）。
+ *
+ * 这是判据里最容易被骗的一种形态：`429` 看着就是「排队」，正文却明明白白写着
+ * 「没钱了」。早先那条「429 一票否决」把它判成限流，于是余额见底的模型每 30 秒
+ * 被拿出来重试一次、每次都被顶回来，黄胶囊一直闪 —— 而它今天不会自己好。
+ */
+const balanceDue = () => async function* () {
+  yield {
+    type: 'finish',
+    reason: {
+      kind: 'error',
+      failure: {
+        code: 'QUOTA',
+        status: 429,
+        message: '429: {"message":"insufficient balance","request_id":"511ea448-8153-45db-bf34-ce455d07d77a"}',
+      },
+    },
+  }
+}
+
 /** 想了一分钟才撞上额度墙 —— 最值得静默切换的情形。 */
 const quotaAfterReasoning = () => async function* () {
   yield { type: 'reasoning-delta', index: 0, text: '让我想想' }
@@ -1999,6 +2021,29 @@ await check('限流：bili 的 throttle 码（没有 rate-limited 那句话）�
   assert.equal(row.code, 'bili_throttle_hold', '事件里保留上游原来的码，别改写成 RATE_LIMIT')
 })
 
+await check('余额不足（哪怕外面套着 429）：隔离，不当限流冷却', async () => {
+  // 用户 2026-11-29 报的那条：modelscope 的余额不足被包在 429 里，判据当时只看
+  // 状态码，于是「没钱了」被当成「排队」，每 30 秒重试一次、每次都被顶回来。
+  const broke = routeKey('alpha', 'one')
+  const h = await harness({
+    order: [{ provider: 'alpha', model: 'one' }, { provider: 'beta', model: 'one' }],
+    scripts: new Map([
+      [broke, balanceDue()],
+      [routeKey('beta', 'one'), ok('换人写完了')],
+    ]),
+  })
+
+  const chunks = await drain(h.adapter.stream({ provider: ROUTE, model: 'default', messages: [user('跑一下')], sessionId: 's1' }))
+  assert.equal(textOf(chunks), '换人写完了', '没钱的那个让开，下一个接上')
+  assert.equal(h.cooldowns.has(broke), false, '余额不足不该进冷却表 —— 它等三十秒也不会好')
+  const view = h.health.view(h.clock.ms, 1)
+  assert.deepEqual(view.quarantined.map((row) => row.key), [broke], '该按「今天出不了东西」隔离')
+  assert.equal(view.quarantined[0].code, 'QUOTA', '码原样保留')
+  assert.equal(h.events.some((event) => event.kind === 'cooldown'), false, '一条 cooldown 都不该有')
+  const row = h.events.find((event) => event.kind === 'quarantine')
+  assert.match(String(row.message), /insufficient balance/, '事件里留着上游的原话，用户一眼看出是没钱')
+})
+
 await check('限流判据：只看明确的限流信号，502 / 超时 / 网络中断都不算', async () => {
   const { isTransientFailure, retryAfterFromMessage } = await import('../lib/cooldown.js')
 
@@ -2100,6 +2145,48 @@ await check('限流判据：429 与 bili 的 throttle 码算「忙」，不是�
   assert.equal(isTransientFailure({ code: 'SERVER', message: '503: {"message":"all accounts are temporarily unavailable, please retry later"}' }), false)
   assert.equal(isTransientFailure({ code: 'INVALID_CREDENTIAL', message: 'invalid api key' }), false)
   assert.equal(isTransientFailure({ code: 'UNKNOWN', status: 500, message: 'internal error' }), false)
+})
+
+await check('限流判据：余额/额度耗尽压住 429 —— 钱的问题不是排队', async () => {
+  const { isTransientFailure, looksLikeQuotaExhausted } = await import('../lib/cooldown.js')
+
+  // 线上原样（2026-11-29）：modelscope 把「没钱了」包在 429 里。
+  const modelscope = '429: {"message":"insufficient balance","request_id":"511ea448-8153-45db-bf34-ce455d07d77a"}'
+  assert.equal(looksLikeQuotaExhausted({ code: 'QUOTA', message: modelscope }), true, '认得出是钱的问题')
+  assert.equal(isTransientFailure({ code: 'QUOTA', message: modelscope }), false, '不能因为状态码是 429 就判成限流')
+  assert.equal(isTransientFailure({ code: 'QUOTA', status: 429, message: modelscope }), false, 'status 数字也不能翻案')
+  assert.equal(isTransientFailure({ code: 'QUOTA', status: '429', message: modelscope }), false, 'status 字符串同样不能')
+
+  // 同一类问题的其它写法（全部逐字抄自线上事件日志）。
+  const sameKind = [
+    { code: 'QUOTA', status: 429, message: '429: {"message":"Today\'s free usage is used up. It resets at 00:00 UTC, in 17 h 40 min.","type":"insufficient_quota","code":"insufficient_quota"}' },
+    { code: 'RATE_LIMIT', status: 429, message: '429: {"message":"Today\'s free quota for GINKA-free has run out. It resets at 11-30 00:00 (Beijing time)"}' },
+    { code: 'INVALID_REQUEST', message: '400: {"message":"余额不足","type":"protocol_bridge_error"}' },
+    { code: 'PI_AI_ERROR', message: 'Insufficient account balance' },
+    { code: 'AUTH', message: '403: {"message":"预扣费额度失败, 用户剩余额度: ¥0.009964, 需要预扣费额度: ¥0.088400"}' },
+    { code: 'UNKNOWN', message: 'You exceeded your current quota, please check your plan and billing details' },
+    { code: 'UNKNOWN', message: 'insufficient_user_quota' },
+  ]
+  for (const failure of sameKind) {
+    assert.equal(isTransientFailure(failure), false, `该按隔离走：${failure.message.slice(0, 60)}`)
+  }
+  // 码是模态、原文没说话时，码名自己就是「钱」的意思 —— 信它一回。
+  assert.equal(isTransientFailure({ code: 'QUOTA' }), false, '只有码也该隔离')
+  assert.equal(looksLikeQuotaExhausted({ code: 'QUOTA' }), true)
+  assert.equal(looksLikeQuotaExhausted({ code: 'INVALID_CREDENTIAL', message: 'invalid api key' }), false, '凭证失效不是额度')
+
+  // 反例：真正的排队信号一条都不能被这条新判据误伤 —— 尤其 `429` 本身、
+  // `too many requests`、`rate-limited`、`concurrency limit`。
+  assert.equal(isTransientFailure({ code: 'UNKNOWN', message: 'upstream said no', status: 429 }), true, '没提钱的 429 仍是限流')
+  assert.equal(isTransientFailure({ code: 'RATE_LIMIT', message: '429: too many requests' }), true)
+  assert.equal(isTransientFailure({ code: 'QUOTA', message: '429: upstream rate-limited 4 consecutive request(s)' }), true, '码名叫 QUOTA 也不翻原文的案')
+  assert.equal(isTransientFailure({ code: 'SERVER', message: 'upstream rate-limited 4 consecutive request(s)' }), true, '没提钱的原文照旧算限流')
+  assert.equal(
+    isTransientFailure({ code: 'PI_AI_ERROR', message: 'This account has reached its concurrency limit (4). In-flight requests: 4.' }),
+    true,
+    '「并发满了」不是「额度没了」',
+  )
+  assert.equal(isTransientFailure({ code: 'UNKNOWN', message: 'RESOURCE_EXHAUSTED: quota' }), true, 'gRPC 的 429 照旧')
 })
 
 await check('并发上限：0 / 小数 / 负数都当「没设」，超过 16 收到 16', async () => {
